@@ -11,6 +11,7 @@ using System.Windows.Forms;
 using System.Xml.Serialization;
 using static System.Net.Mime.MediaTypeNames;
 
+
 namespace GeoMap
 {
     public delegate T SqlObjReader<T>(string sqlTemplate, int id);
