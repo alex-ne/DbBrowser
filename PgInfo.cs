@@ -1,17 +1,123 @@
 ﻿using Npgsql;
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using System.Xml.Serialization;
 
 namespace GeoMap
 {
-    internal struct MetaDataRecord
+    /// <summary>
+    /// Базовый класс для упаковки в строку дополнительных данных, 
+    /// описывающих представление объекта БД
+    /// </summary>
+    public class DbCustomExt
     {
+        public string Caption { get; set; }
+        public string Description { get; set; }
+        public string Hint { get; set; }
+        public bool Enabled { get; set; }
+        public string PictureCode
+        {
+            get
+            {
+                string hexString = "";
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    // image — это ваш объект System.Drawing.Image
+                    _picture.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                    byte[] imageBytes = ms.ToArray();
+                    hexString = ToHexString(imageBytes);
+                }
+                return hexString;
+            }
+            set
+            {
+                _picture = EncodePicture(value);
+            }
+        }
+        internal Image Picture => _picture;
+        internal string AsXml
+        {
+            get
+            {
+                StringWriter fs = new StringWriter();
+                _formatter.Serialize(fs, this);
+                return fs.ToString();
+            }
+            set
+            {
+                using (StringReader reader = new StringReader(value))                
+                {
+                    try
+                    {
+                        DbCustomExt source = (DbCustomExt)_formatter.Deserialize(reader);
+                        source.CopyTo(this);
+                    }
+                    catch (Exception e)
+                    {
+                        string msg = String.Format("Ошибка десериализации объекта \"{0}\": {1}{2}",
+                            this.GetType().Name, Environment.NewLine, e.Message);
+                        throw new Exception(msg);
+                    }
+                }
+            }
+        }
+        internal static Image EncodePicture(string pictureCode)
+        {
+            int length = pictureCode.Length;
+            byte[] bytes = new byte[length / 2];
+            for (int i = 0; i < length; i += 2)
+            {
+                bytes[i / 2] = Convert.ToByte(pictureCode.Substring(i, 2), 16);
+            }
+
+            using (MemoryStream ms = new MemoryStream(bytes))
+            {
+                return new Bitmap(ms);
+            }
+        }
+        protected void CopyTo(DbCustomExt target)
+        {
+            target.Caption = this.Caption;
+            target.Description = this.Description;
+            target.Hint = this.Hint;
+            target.PictureCode = this.PictureCode;
+        }
+        private static string ToHexString(byte[] bytes)
+        {
+            char[] c = new char[bytes.Length * 2];
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                byte b = bytes[i];
+                int b1 = b >> 4;   // Старший
+                int b0 = b & 0xF;  // Младший
+                c[i * 2] = (b1.ToString("X"))[0];
+                c[i * 2 + 1] = (b0.ToString("X"))[0];
+            }
+            return new string(c);
+        }
+        private Image _picture;
+        private static XmlSerializer _formatter = new XmlSerializer(typeof(DbCustomExt));
+    }
+
+    internal class MetaDataRecord
+    {
+        internal MetaDataRecord()
+        {
+            _info = new DbCustomExt();
+        }
         internal int Oid;
         internal string Name;
-        internal string Comment;
+        internal string Comment
+        {
+            get { return _info.AsXml; }
+            set { _info.AsXml = value; }
+        }
+        internal DbCustomExt Info => _info;
         internal void Clear()
         {
             Oid = 0;
@@ -25,36 +131,28 @@ namespace GeoMap
             Name = reader.GetString(1);                                                         
             Comment = reader.GetString(2);                     
         }
+        private DbCustomExt _info;
     }
     internal class DbDataBaseInfo
     {
         public DbDataBaseInfo(DbDataBase owner)
         {
             _owner = owner;
-            _metaData = new MetaDataRecord();
-            _info = new DbCustomInfo();
+            _metaData = new MetaDataRecord();            
             _query = new DbSimpleQuery(owner);
             _query.OnRead = ReadHandler;            
-        }
-        public DbCustomInfo Info => _info;
+        }        
         public void Read()
         {
             using (NpgsqlCommand cmd = new NpgsqlCommand(_sql, _owner.PgConn))
-            {
-                using (NpgsqlDataReader reader = cmd.ExecuteReader())
-                {
-                    _query.Read(reader);               
-                }
-            }
+                using (NpgsqlDataReader reader = cmd.ExecuteReader())                
+                    _query.Read(reader);
         }
-
         private void ReadHandler(DbSimpleQuery query, NpgsqlDataReader reader)
         {
             _metaData.ReadFromDB(reader);
         }
-        private DbDataBase _owner;
         private MetaDataRecord _metaData;
-        private DbCustomInfo _info;
         private DbSimpleQuery _query;
         private static string _sql =
             @"SELECT " +
@@ -62,6 +160,7 @@ namespace GeoMap
             @"   datname AS name,    " +
             @"   shobj_description(oid, 'pg_database') AS comment " +
             @"FROM pg_database " +
+            //@"WHERE datistemplate = false";
             @"WHERE datname = current_database()";
     }
     public class DbSchemasInfo

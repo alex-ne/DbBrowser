@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Xml.Serialization;
 using static System.Net.Mime.MediaTypeNames;
 
 namespace GeoMap
@@ -23,78 +24,48 @@ namespace GeoMap
         Update
     }
 
+    public class DbObject
+    {
+        public DbObject Owner { get; protected set; }
+        public Guid Id { get; private set; }
+        public string Name
+        {
+            get
+            {
+                return _name;
+            }
+            protected set
+            {
+                _name = value;
+                UpdateId();
+            }
+        }
+        public string FullName { get; private set; }
 
-    public class DbDataBase
-    {        
-        public DbDataBase(string metaName)
+        public string Caption
         {
-            MetaName = metaName;
-            Id = GetDBObjectID(MetaName);
-            IsLoaded = false;
-            Server = "localhost";
-            Port = 5432;
-            TimeOut = 10000;
-            Login = "postgres";
+            get { return Info.Caption; }
+            set { Info.Caption = value; }
         }
-        public Guid Id { get; }
-        public string Server { get; set; }
-        public int Port { get; set; }
-        public int TimeOut { get; set; }
-        public string Login { get; private set; }
-        public string Name { get; set; }
-        /// <summary>
-        /// Имя, уникальное для метаданных или назначения базы.
-        /// Объекты DbDataBase внутри разных баз с одинаковом MetaName
-        /// могут отождествляться по Id
-        /// </summary>
-        public string MetaName { get; }
-        public int SchemaCount => _schemaList.Count;
-        public DbSchema this[int index]
+        public string Description
         {
-            get { return index <= 0 && index < SchemaCount ? _schemaList[index] : null; }
+            get { return Info.Description; }
+            set { Info.Description = value; }
         }
-        public DbSchema SchemaByName(string schemaName)
+        public string Hint
         {
-            return _schemaList.Find(schema => schema.Name.ToLower() == schemaName.ToLower().Trim());
+            get { return Info.Hint; }
+            set { Info.Hint = value; }
         }
-
-        public bool Connect(string login, string password)
+        public bool Enabled
         {
-            bool result = false;
-            try
-            {
-                Login = login; 
-                PgConn.ConnectionString = GetConnectedString(login, password);
-                PgConn.Open();
-            }
-            finally
-            {
-                result = PgConn.State == ConnectionState.Open;
-            }
-            return result;
+            get { return Info.Enabled; }
+            set { Info.Enabled = value; }
         }
-        public bool Disonnect()
-        {
-            bool result = false;
-            if (PgConn.State != ConnectionState.Closed)
-            {
-                try
-                {
-                    PgConn.Close();
-                }
-                finally
-                {
-                    result = PgConn.State == ConnectionState.Closed;
-                }
-            }
-            return result;
-        }
-        public bool Connected { get { return PgConn.State == ConnectionState.Open; } }
-        public bool IsLoaded { get; set; }
-        /// <summary>
-        /// Коннекция PostgreSql
-        /// </summary>
-        internal NpgsqlConnection PgConn = new NpgsqlConnection();
+        [XmlIgnore]
+        public System.Drawing.Image Picture { get; set; }
+        [XmlIgnore]
+        public Action<DbObject, Exception> OnError { get; set; }
         public static Guid GetDBObjectID(string fullName)
         {
             if (string.IsNullOrEmpty(fullName))
@@ -107,91 +78,342 @@ namespace GeoMap
                 return new Guid(hashBytes);
             }
         }
+        public virtual bool Load()
+        {
+            return false;
+        }
+        internal virtual bool Read(NpgsqlDataReader reader)
+        {            
+            try
+            {
+                if (reader is null)
+                    throw new Exception("Не определен ридер для чтения изформации из БД");                
+                Oid = reader.GetInt32(0);
+                Name = reader.GetString(1);
+                Info.AsXml = reader.GetString(2);
+                return true;
+            }
+            catch (Exception e)
+            {
+                string msg = String.Format("Ошибка считывания базовой информации объекта \"{0}\": {1}{2}",
+                    this.GetType().Name, Environment.NewLine, e.Message);                 
+                DoError(new Exception(msg));
+                return false;
+            }            
+        }
+        protected void DoError(Exception e)
+        {
+            OnError?.Invoke(this, e);            
+        }
+        protected void UpdateId()
+        {
+            string OwnerFullName = Owner?.FullName ?? "";
+            FullName = OwnerFullName != "" ? OwnerFullName + "." + Name : Name;
+
+            string nm = "";
+            if (this is DbServer)
+                nm = Name;
+            else
+            {
+                DbObject obj = this;
+                while (!(obj is DbDataBase))
+                {
+                    nm = nm != "" ? obj.Name + "." + nm : obj.Name;
+                    obj = obj.Owner;
+                }
+                if (obj is DbDataBase)
+                {
+                    string metaName = (obj as DbDataBase).MetaName;
+                    nm = nm != "" ? metaName + "." + nm : metaName;
+                }
+            }
+
+            Id = GetDBObjectID(nm);
+        }
+        protected int Oid { get; set; }
+        protected DbCustomExt Info { get; set; } = new DbCustomExt();
+        protected string _name;        
+    }
+    public class DbServer : DbObject
+    {
+        public DbServer()
+        {
+            Name = "localhost";
+            Port = 5432;
+            TimeOut = 10000;
+            Login = "";
+            Password = "";
+        }
+        public int Port { get; set; }
+        public int TimeOut { get; set; }
+        public string Login { get; private set; }
+        public string Password { get; private set; }
+        public bool Connect(string login, string password)
+        {
+            bool result = false;
+            try
+            {
+                Connection.ConnectionString = GetConnectedString(login, password);
+                Connection.Open();
+                Login = login;
+                Password = password;
+            }
+            finally
+            {
+                result = Connection.State == ConnectionState.Open;
+            }
+            return result;
+        }
+        public bool Disonnect()
+        {
+            bool result = false;
+            if (Connection.State != ConnectionState.Closed)
+            {
+                try
+                {
+                    Connection.Close();
+                }
+                finally
+                {
+                    result = Connection.State == ConnectionState.Closed;
+                }
+            }
+            return result;
+        }
+        public override bool Load()
+        {
+            if (Connection.State != ConnectionState.Open) 
+                return base.Load();
+
+            bool result = this.ReadSrv();
+            result = result && Enabled;            
+            if (result)
+            {
+                _dataBaseList.Clear();
+                NpgsqlCommand cmd = new NpgsqlCommand(_sqlDataBases, Connection);
+                {
+                    using (NpgsqlDataReader reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            DbDataBase db = new DbDataBase(this);
+                            bool b = db.Read(reader);
+                            if (b && db.Enabled)
+                                db.Load();
+                            _dataBaseList.Add(db);
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+        internal NpgsqlConnection Connection = new NpgsqlConnection();
+        private bool ReadSrv()
+        {
+            if (Connection.State != ConnectionState.Open)
+                return false;
+            string sql;
+            sql = String.Format(_configTemplate, "Caption");
+            NpgsqlCommand cmd = new NpgsqlCommand(sql, Connection);
+            using (NpgsqlDataReader reader = cmd.ExecuteReader())
+            {
+                Info.Caption = reader.GetString(0);
+            }
+            sql = String.Format(_configTemplate, "Description");
+            cmd.CommandText = sql;
+            using (NpgsqlDataReader reader = cmd.ExecuteReader())
+            {
+                Info.Description = reader.GetString(0);
+            }
+            sql = String.Format(_configTemplate, "Enabled");
+            cmd.CommandText = sql;
+            using (NpgsqlDataReader reader = cmd.ExecuteReader())
+            {
+                Info.Enabled = reader.GetBoolean(0);
+            }
+            Info.Hint = "";
+            Info.PictureCode = "";
+            return true;
+        }
+        private void WriteSrv()
+        {
+            //Пример Sql-кода для назначения информационных параметров сервера
+            //SET  info.Caption = 'Геология';
+            //SET  info.Description = 'Однотипные структуры';
+            //SET  info.Hint = '';
+            //SET  info.Enabled = True;
+        }
         private string GetConnectedString(string login, string password)
         {
             return String.Format(_connectingStringTemplate,
-                Server, Port, TimeOut, Name, login, password);
-        } 
+                Name, Port, _serviceDataBase, login, password);
+        }
+
+        private List<DbDataBase> _dataBaseList = new List<DbDataBase>();
+        private static string _serviceDataBase = "postgres";
+        private static string _connectingStringTemplate =
+            "host={0} port={1} dbname={2} user={3} password={4}";
+        /// <summary>
+        /// Шаблон запроса конфигурационного параметра сервера
+        /// </summary>
+        private static string _configTemplate = @"SELECT current_setting('info.{0}')";        
+        private static string _sqlDataBases =
+            @"SELECT " +
+            @"   oid,   " +
+            @"   datname AS name,    " +
+            @"   shobj_description(oid, 'pg_database') AS comment " +
+            @"FROM pg_database " +
+            @"WHERE datistemplate = false";
+    }
+    public class DbDataBase : DbObject
+    {        
+        public DbDataBase(DbServer owner)
+        {
+            Owner = owner;
+            TimeOut = owner.TimeOut;
+        }
+        public DbServer Owner { get; }
+        /// <summary>
+        /// Имя, уникальное для метаданных или назначения базы.
+        /// Объекты DbDataBase внутри разных баз с одинаковом MetaName
+        /// могут отождествляться по Id
+        /// </summary>
+        public string MetaName
+        {
+            get
+            {
+                return _metaName;
+            }
+            protected set
+            {
+                _metaName = value;
+                UpdateId();
+            }
+        }
+        public int TimeOut { get; set; }
+        public int SchemaCount => _schemaList.Count;
+        public DbSchema this[int index]
+        {
+            get { return index <= 0 && index < SchemaCount ? _schemaList[index] : null; }
+        }
+        public DbSchema SchemaByName(string schemaName)
+        {
+            return _schemaList.Find(schema => schema.Name.ToLower() == schemaName.ToLower().Trim());
+        }
+        public bool Connected { get { return Connection.State == ConnectionState.Open; } }
+        public bool IsLoaded { get; set; }
+        public override bool Load()
+        {
+            NpgsqlConnection conn = Owner.Connection;
+            if (conn.State != ConnectionState.Open)
+                return base.Load();
+
+            //Базовая информация по БД зачитана на этапе загрузки списка баз сервера
+            //Считываем имя метаданных таблицы
+            bool result = ReadMetaName(conn);
+
+            //Считываем список схем
+            if (result)
+                result = ReadSchemaList(conn);
+
+            return result;
+        }
+        private bool ReadMetaName(NpgsqlConnection conn)
+        {
+            using (NpgsqlCommand cmd = new NpgsqlCommand(_metaSql, conn))
+            using (NpgsqlDataReader reader = cmd.ExecuteReader())
+            {
+                reader.Read();
+                MetaName = reader.GetString(0);
+            }
+            return MetaName != "";
+        }
+        private bool ReadSchemaList(NpgsqlConnection conn)
+        {
+            _schemaList.Clear();
+            int n = 0;
+            using (NpgsqlCommand cmd = new NpgsqlCommand(_schemaSql, conn))
+            {
+                using (NpgsqlDataReader reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        DbSchema schema = new DbSchema(this);
+                        bool b = schema.Read(reader);
+                        if (b && schema.Enabled)
+                            n += schema.Load() ? 1 : 0;                        
+                        _schemaList.Add(schema);
+                    }
+                }
+            }
+            return n > 0;
+        }
+        public bool Connect()
+        {
+            bool result = false;
+            try
+            {
+                Connection.ConnectionString = GetConnectedString();
+                Connection.Open();
+            }
+            finally
+            {
+                result = Connection.State == ConnectionState.Open;
+            }
+            return result;
+        }
+        public bool Disonnect()
+        {
+            bool result = false;
+            if (Connection.State != ConnectionState.Closed)
+            {
+                try
+                {
+                    Connection.Close();
+                }
+                finally
+                {
+                    result = Connection.State == ConnectionState.Closed;
+                }
+            }
+            return result;
+        }
+        internal NpgsqlConnection Connection = new NpgsqlConnection();
+        private string GetConnectedString()
+        {
+            return String.Format(_connectingStringTemplate,
+                Owner.Name, Owner.Port, this.TimeOut, this.Name, Owner.Login, Owner.Password);
+        }
         private static string _connectingStringTemplate =
             "Server={0};Port={1};CommandTimeout={2};Database={3};User ID={4};Password={5}";
+        private static string _metaSql =
+            "SELECT split_part(cfg, '=', 2) AS MetaName" + Environment.NewLine +
+            "FROM pg_db_role_setting s" + Environment.NewLine +
+            "LEFT JOIN pg_database d ON s.setdatabase = d.oid" + Environment.NewLine +
+            "CROSS JOIN LATERAL unnest(s.setconfig) AS cfg" + Environment.NewLine +
+            "WHERE d.datname = 'kalamkas_sps'" + Environment.NewLine +
+            "	AND split_part(cfg, '=', 1) = 'info.metadate';";
+        private static string _schemaSql =
+                @"SELECT " + Environment.NewLine +
+                @"    oid," + Environment.NewLine +
+                @"    nspname AS name, " + Environment.NewLine +
+                @"    obj_description(oid, 'pg_namespace') AS comment" + Environment.NewLine +
+                @"FROM pg_namespace";
         private List<DbSchema> _schemaList = new List<DbSchema>();
+        private string _metaName;
     }
-    //public class DbConnect
-    //{
-    //    private static string _connectingStringTemplate =
-    //        "Server=localhost;Port=5432;CommandTimeout=10000;Database={0};User ID=postgres;Password={1}";
-    //    private string _dataBase = "kalamkas_sps";
-    //    private string _password;
-    //    internal NpgsqlConnection PgConn = new NpgsqlConnection();
-    //    public DbConnect()
-    //    {
-    //        IsLoaded = false;
-    //    }
-    //    public bool Connect(string dataBase, string password)
-    //    {
-    //        _dataBase = dataBase;
-    //        _password = password;
-    //        bool result = false;
-    //        try
-    //        {
-    //            PgConn.ConnectionString = String.Format(_connectingStringTemplate, _dataBase, _password);
-    //            PgConn.Open();
-    //        }
-    //        finally
-    //        {
-    //            result = PgConn.State == ConnectionState.Open;
-    //        }
-    //        return result;
-    //    }
-    //    public bool Disonnect()
-    //    {
-    //        bool result = false;
-    //        if (PgConn.State != ConnectionState.Closed)
-    //        {
-    //            try
-    //            {
-    //                PgConn.Close();
-    //            }
-    //            finally
-    //            {
-    //                result = PgConn.State == ConnectionState.Closed;
-    //            }
-    //        }
-    //        return result;
-    //    }
-    //    public bool Connected { get { return PgConn.State == ConnectionState.Open; } }
-    //    public bool IsLoaded { get; set; }
-    //    public static Guid GetDBObjectID(string fullName)
-    //    {
-    //        if (string.IsNullOrEmpty(fullName))
-    //            return Guid.Empty;
-
-    //        using (MD5 md5 = MD5.Create())
-    //        {
-    //            byte[] inputBytes = Encoding.UTF8.GetBytes(fullName);
-    //            byte[] hashBytes = md5.ComputeHash(inputBytes);
-    //            return new Guid(hashBytes);
-    //        }
-    //    }
-    //}
-
     public enum DbDirection
     {
         Ascend,
         Descend
     }
-    public class DbSchema : List<DbTable>
+    public class DbSchema : DbObject // List<DbTable>
     {
-        public DbSchema(DbDataBase ownerDataBase, string schema) : base()
+        public DbSchema(DbDataBase ownerDataBase) : base()
         {
             OwnerDataBase = ownerDataBase;
-            Name = schema;
-            Id = DbDataBase.GetDBObjectID(FullName);
         }
         public DbDataBase OwnerDataBase { get; }
-        public Guid Id { get; }
-        public string Name { get; }
-        public bool Enabled { get; set; }
         public int TableCount => _tableList.Count;
         public DbTable this[int index]
         {
@@ -201,7 +423,36 @@ namespace GeoMap
         {
             return _tableList.Find(table => table.Name.ToLower() == tableName.ToLower().Trim());
         }
-        internal string FullName => OwnerDataBase.MetaName + "." + Name;
+        private bool ReadTableList(NpgsqlConnection conn)
+        {
+            _tableList.Clear();
+            int n = 0;
+            string sql = String.Format(_sqlSchemaTemplate, Name);
+            using (NpgsqlCommand cmd = new NpgsqlCommand(sql, conn))
+            {
+                using (NpgsqlDataReader reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        DbTable table = new DbTable(this);
+                        bool b = table.Read(reader);
+                        if (b && table.Enabled)
+                            n += table.Load() ? 1 : 0;
+                        _tableList.Add(table);
+                    }
+                }
+            }
+            return n > 0;
+        }
+        private static string _sqlSchemaTemplate =
+            @"SELECT" + Environment.NewLine +
+            @"   tbl.oid," + Environment.NewLine +
+            @"   tbl.relname AS name," + Environment.NewLine +
+            @"   obj_description(tbl.oid, 'pg_class') AS comment" + Environment.NewLine +
+            @"FROM pg_namespace skh " + Environment.NewLine +
+            @"INNER JOIN pg_class tbl ON tbl.relnamespace = skh.oid" + Environment.NewLine +
+            @"WHERE tbl.relkind IN('r', 'v', 'p')" + Environment.NewLine +
+            @"    AND skh.nspname = '{0}'";
         private List<DbTable> _tableList = new List<DbTable>();
     }
     public class DbSimpleQuery
@@ -228,12 +479,11 @@ namespace GeoMap
             return result;
         }
     }
-    public class DbTable
+    public class DbTable : DbObject
     {
-        public DbTable(DbSchema ownerSchema, string table)
+        public DbTable(DbSchema ownerSchema)
         {
             OwnerSchema = ownerSchema;
-            Name = table;
             Initialize();
             OrderList = new SortedList<int, DbDirection>();
             Id = DbDataBase.GetDBObjectID(FullName);

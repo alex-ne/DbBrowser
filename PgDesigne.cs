@@ -1,9 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Printing;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using System.Xml.Serialization;
 
 namespace GeoMap
 {
@@ -21,20 +23,44 @@ namespace GeoMap
     }   
     public class TextDesign
     {
+        public TextDesign()
+        {
+        }
         public Font Font { get; set; }
-        public Color FontCplor { get; set; }
-        public Brush Ground { get; set; }
+        public Color FontColor { get; set; }
+        public Color GroundColor { get; set; }
         public void CopyTo(TextDesign target)
         {
+            target.Font = new Font(this.Font, this.Font.Style);
+            target.FontColor = Color.FromArgb(this.FontColor.A, this.FontColor.R, this.FontColor.G, this.FontColor.B);
+            target.GroundColor = Color.FromArgb(this.GroundColor.A, this.GroundColor.R, this.GroundColor.G, this.GroundColor.B);
         }
-        public static TextDesign GetDefaultDesign(CellDesignStyle style)
+        public void SetDefaultDesign(CellDesignStyle style)
         {
-            return DefaultTextDesign.Design[style];
+            DefaultTextDesign.Design[style].CopyTo(this);
         }
     }
-    public class CellDesign
+    public class PictureDesign
     {
-        public CellDesign()
+        public ContentAlignment PictureAlign { get; set; }
+        public SortedList<Guid, string> PictireCode { get; set; }
+        internal Image this[Guid index]
+        {
+            get
+            {
+                if (!PictireCode.ContainsKey(index)) return null;
+                string code = PictireCode[index];
+                return (Image)DbCustomExt.EncadePicture(code);
+            }
+        }
+        internal Image ConvertToStyle(Image source, CellDesignStyle style)
+        {
+            return source;
+        }
+    }
+    public class CommonDesign
+    {
+        public CommonDesign()
         {
            
         }
@@ -42,7 +68,12 @@ namespace GeoMap
         {
             get { return _baseTextDesign[style];  }
             set { _baseTextDesign[style] = value; }
-        }
+        }   
+        public Margins CellMargins { get; set; }
+        public ContentAlignment TextAlign { get; set; }
+        public int ColumnWidth { get; set; }
+        public PictureDesign Pictures { get; set; }
+        [XmlIgnore]
         public Func<CellDesignStyle, object, TextDesign> OnCellDesign { get; set; }
         public TextDesign CellTextDesign(CellDesignStyle style, object value)
         {
@@ -52,7 +83,7 @@ namespace GeoMap
         }
         private SortedList<CellDesignStyle, TextDesign> _baseTextDesign = new SortedList<CellDesignStyle, TextDesign>();
     }
-    public class ColumnDesign
+    public class ColumnDesign_1
     {
         public DbField OwnerColumn { get; }
         public string Caption { get; set; }
